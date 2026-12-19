@@ -1,0 +1,15 @@
+import Foundation
+
+@main
+struct TestRunnerMain {
+    static func main() async {
+        print("CursorVoice Automated Test Suite")
+        print("================================")
+        let runner = TestSuiteRunner()
+        await ProviderAndAppleIntelligenceTests.register(into: runner)
+        let ok = await runner.runAll()
+        if !ok {
+            Foundation.exit(1)
+        }
+    }
+}

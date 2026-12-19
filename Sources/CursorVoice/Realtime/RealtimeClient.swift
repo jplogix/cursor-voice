@@ -12,6 +12,7 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
     private var task: URLSessionWebSocketTask?
     private let audio = AudioEngine()
     private let tools = ToolHandler()
+    private let toolExecutor: (any AIToolExecutor)?
 
     var onStateChange: ((ConnectionState) -> Void)?
     var onAudioLevel: ((Float) -> Void)?
@@ -35,11 +36,17 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
     private var activeAssistantItemId: String?
     private var emittedOutputBytes: Int = 0   // total PCM16 24kHz bytes received this response
 
-    init(apiKey: String, model: String, voice: String, instructions: String, inputDeviceUID: String? = nil) {
+    init(apiKey: String,
+         model: String,
+         voice: String,
+         instructions: String,
+         inputDeviceUID: String? = nil,
+         toolExecutor: (any AIToolExecutor)? = nil) {
         self.apiKey = apiKey
         self.model = model
         self.voice = voice
         self.instructions = instructions
+        self.toolExecutor = toolExecutor
         super.init()
         session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
 
@@ -140,7 +147,19 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
     // MARK: - Outgoing
 
     private func sendSessionUpdate() {
-        let allTools = ToolHandler.toolDefinitions
+        Task { [weak self] in
+            guard let self else { return }
+            let allTools: [[String: Any]]
+            if let executor = self.toolExecutor {
+                allTools = await executor.availableTools().map { $0.toJSONSchemaDict() }
+            } else {
+                allTools = ToolHandler.toolDefinitions
+            }
+            self.sendSessionUpdatePayload(tools: allTools)
+        }
+    }
+
+    private func sendSessionUpdatePayload(tools allTools: [[String: Any]]) {
         let session: [String: Any] = [
             "type": "realtime",
             "model": model,
@@ -390,7 +409,14 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
                 pendingToolArgs[callId] = nil
                 Task.detached { [weak self] in
                     guard let self = self else { return }
-                    let result = await self.tools.dispatch(name: name, argsJSON: args)
+                    let result: ToolDispatchResult
+                    if let executor = self.toolExecutor {
+                        self.onToolStart?(name)
+                        result = await executor.executeTool(name: name, argumentsJSON: args)
+                        self.onToolEnd?()
+                    } else {
+                        result = await self.tools.dispatch(name: name, argsJSON: args)
+                    }
                     self.sendToolOutput(callId: callId,
                                         output: result.outputJSON,
                                         imageBase64: result.attachedImageBase64)

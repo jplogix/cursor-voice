@@ -2,7 +2,7 @@ name: CursorVoice
 options:
   bundleIdPrefix: com.cursorvoice
   deploymentTarget:
-    macOS: "14.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -30,7 +30,7 @@ targets:
         CFBundleDisplayName: Cursor Voice
         CFBundleIdentifier: com.cursorvoice.app
         LSUIElement: true
-        LSMinimumSystemVersion: "14.0"
+        LSMinimumSystemVersion: "26.0"
         NSHumanReadableCopyright: ""
         NSMicrophoneUsageDescription: "Cursor Voice listens to your voice so you can talk to the assistant."
         NSSpeechRecognitionUsageDescription: "Cursor Voice uses on-device speech recognition to detect the wake word."

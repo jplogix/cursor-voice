@@ -13,7 +13,7 @@ DISPLAY_NAME="Cursor Voice"
 BUNDLE_ID="com.cursorvoice.app"
 VERSION="${VERSION:-$(cat "$ROOT/VERSION" 2>/dev/null || echo 0.6.0)}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
-DEPLOY_TARGET="14.0"
+DEPLOY_TARGET="26.0"
 
 # Build outside iCloud-managed folders.
 WORK_DIR="/tmp/cursorvoice-build"

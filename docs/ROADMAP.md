@@ -21,12 +21,14 @@
   - Created and pushed `feature/apple-intelligence-provider` branch.
   - Authored `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/SECURITY.md`, `docs/TESTING.md`.
 
-- [ ] **Phase 2 — AI Provider Abstraction**
-  - Decouple `AppCoordinator` from `RealtimeClient` and `GoogleAuth`.
-  - Introduce `AIProvider`, `AIConversationSession`, `AIProviderCapabilities`, `AppleIntelligenceProvider` (default), `OpenAIRealtimeProvider` (optional), `MockAIProvider` (testing), and extension descriptors for Ollama, Gemini, and Anthropic.
+- [x] **Phase 2 — AI Provider Abstraction**
+  - Introduced `AIProvider`, `AIConversationSession`, `AIProviderCapabilities`, `AIProviderAvailability`, `AIToolDescriptor`, `AIToolExecutor`, and `AIProviderRegistry` with strict no-silent-fallback policy.
+  - Added `OpenAIRealtimeProvider` (optional cloud adapter), `MockAIProvider` (deterministic testing), and extension descriptors for Ollama, Gemini, and Anthropic.
+  - Added `./scripts/test.sh` automated test runner.
 
-- [ ] **Phase 3 — Native Apple Intelligence Integration**
-  - Implement `FoundationModels` session lifecycle, availability diagnostics, streaming output, `@Generable` / `DynamicGenerationSchema` tool calling, token-budget context compaction & summarization, cancellation, and localized error recovery.
+- [x] **Phase 3 — Native Apple Intelligence Integration**
+  - Implemented `AppleIntelligenceProvider` and `AppleIntelligenceSession` using Apple's `FoundationModels` framework (`SystemLanguageModel.default`, `LanguageModelSession`, `@Generable`, `DynamicGenerationSchema`).
+  - Verified live availability detection, English & Spanish generation, token-stream snapshots, structured generation (`StructuredCommandAnalysis`, `LocalConversationSummary`), native tool calling (`BridgedFoundationTool`), context-window compaction, cancellation, and error mapping on Apple M4.
 
 - [ ] **Phase 4 — Hands-Free Audio Pipeline**
   - Implement 7-state `AssistantStateMachine`, `"Hey Jarvis"` wake-word detection (zero background transcript logging, selected mic UID support), bilingual EN/ES `NativeSpeechRecognizer` with VAD & end-of-speech detection, `NativeSpeechSynthesizer` with echo/self-trigger prevention, follow-up conversation window, and push-to-talk fallback.
