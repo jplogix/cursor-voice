@@ -41,8 +41,9 @@
   - Implemented `DeterministicCommandRouter` for sub-second zero-LLM execution of unambiguous EN/ES voice commands with verified tool result reporting.
   - Added `ToolPermissionManager` (`readOnly`, `lowRisk`, `sensitive`, `disabledByDefault`) and `ActionHistoryStore`.
 
-- [ ] **Phase 6 — Application & Screen Awareness**
-  - Implement on-demand `ContextAwarenessService` combining `NSWorkspace`, Accessibility (`AXTree` + selected text + focused element), and on-demand `ScreenCaptureKit` + `Vision` OCR with immediate image buffer release.
+- [x] **Phase 6 — Application & Screen Awareness**
+  - Implemented `ContextAwarenessService` combining `NSWorkspace`, Accessibility (active window title, selected text, focused control, `AXUIElementCopyElementAtPosition` control under cursor, and `AXTree`), and strictly on-demand `ScreenCaptureKit` + `Vision` OCR.
+  - Verified zero continuous screen capture, immediate image buffer release in Local Mode, transparent menu-bar screen capture indicator, and `<UNTRUSTED_DESKTOP_CONTEXT>` prompt-injection framing.
 
 - [ ] **Phase 7 — Settings & Menu Bar**
   - Extend existing SwiftUI Settings and `MenuBarExtra` with provider picker & live availability, `"Hey Jarvis"` wake phrase, mic/language/voice/rate controls, follow-up timeout, screen awareness toggle, tool permissions & confirmations, launch-at-login (`SMAppService`), pause listening, transparent mic/screen indicators, and Keychain credential storage.

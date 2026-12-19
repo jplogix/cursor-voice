@@ -31,6 +31,7 @@ final class AppCoordinator: ObservableObject {
     var toolExecutor: (any AIToolExecutor)?
     var fastCommandRouter: ((String, String) async -> String?)?
     var contextProvider: ((String, String) async -> String?)?
+    private var contextService: ContextAwarenessService?
 
     @Published var lastStatusNote: String?
 
@@ -55,10 +56,27 @@ final class AppCoordinator: ObservableObject {
             guard let self else { return .defaultPolicy }
             return await self.currentPermissionPolicy()
         }
+        let ctxService = ContextAwarenessService { [weak self] capturing in
+            guard let self else { return }
+            await self.setScreenCaptureIndicator(capturing)
+        }
+        self.contextService = ctxService
+
         let permissionMgr = ToolPermissionManager(policyProvider: policyProvider)
         let controlService = ComputerControlService(
             permissionManager: permissionMgr,
-            policyProvider: policyProvider
+            policyProvider: policyProvider,
+            screenContextInspector: { [weak self] focusQuery in
+                guard let self else { return ["ok": false, "error": "Coordinator unavailable"] }
+                let enabled = await self.isScreenAwarenessEnabled()
+                let snap = await ctxService.collectSnapshot(
+                    includeAXControls: true,
+                    includeVisualOCR: true,
+                    screenAwarenessEnabled: enabled,
+                    focusQuery: focusQuery
+                )
+                return snap.toToolDictionary()
+            }
         )
         self.toolExecutor = controlService
         self.fastCommandRouter = { [weak self] utterance, lang in
@@ -68,16 +86,47 @@ final class AppCoordinator: ObservableObject {
                 languageCode: lang,
                 executor: exec,
                 onExecutingTool: { [weak self] toolName in
-                    await MainActor.run {
-                        _ = self?.stateMachine.transition(to: .executingAction(toolName))
-                    }
+                    guard let self else { return }
+                    await self.markExecutingAction(toolName)
                 }
             )
+        }
+        self.contextProvider = { [weak self] utterance, _ in
+            guard let self else { return nil }
+            return await self.collectContextIfNeeded(for: utterance)
         }
     }
 
     func currentPermissionPolicy() -> ToolPermissionPolicy {
         settings.currentPermissionPolicy()
+    }
+
+    private func isScreenAwarenessEnabled() -> Bool {
+        settings.screenAwarenessEnabled
+    }
+
+    private func setScreenCaptureIndicator(_ active: Bool) {
+        stateMachine.isScreenCaptureActive = active
+    }
+
+    private func markExecutingAction(_ toolName: String) {
+        _ = stateMachine.transition(to: .executingAction(toolName))
+    }
+
+    private func collectContextIfNeeded(for utterance: String) async -> String? {
+        guard let ctxService = contextService else { return nil }
+        let triggers = ContextAwarenessService.needsContextualInspection(for: utterance)
+        guard triggers.needsAppAXContext || triggers.needsVisualOCR else {
+            return nil
+        }
+        let supportsImages = providerRegistry.provider(for: settings.selectedProvider)?.capabilities.supportsImageInput ?? false
+        let snap = await ctxService.collectSnapshot(
+            includeAXControls: triggers.needsAppAXContext,
+            includeVisualOCR: triggers.needsVisualOCR,
+            screenAwarenessEnabled: settings.screenAwarenessEnabled,
+            retainImageForVisionProvider: supportsImages
+        )
+        return snap.formattedForModel()
     }
 
     func start() {
