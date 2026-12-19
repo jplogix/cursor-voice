@@ -65,7 +65,7 @@ struct OrbView: View {
     // MARK: - Orb composition
 
     private var orbVisual: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !state.isVisible)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             let lvl = CGFloat(max(state.audioLevel, state.outputLevel))
 

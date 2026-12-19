@@ -25,9 +25,7 @@ final class OrbWindowController {
         // Prevent CALayer from clipping the orb's outer glow at the layer bounds.
         host.wantsLayer = true
         host.layer?.masksToBounds = false
-        panel.contentView = host
-        panel.contentView?.wantsLayer = true
-        panel.contentView?.layer?.masksToBounds = false
+        // Lazy-attach `host` only while visible so SwiftUI/CoreAnimation burns 0% CPU in Standby.
         hosting = host
 
         tracker.onMove = { [weak self] point in
@@ -36,6 +34,11 @@ final class OrbWindowController {
     }
 
     func present() {
+        if panel.contentView == nil, let host = hosting {
+            panel.contentView = host
+            panel.contentView?.wantsLayer = true
+            panel.contentView?.layer?.masksToBounds = false
+        }
         let cursor = NSEvent.mouseLocation
         reposition(for: cursor, animated: false)
         panel.alphaValue = 1
@@ -62,6 +65,7 @@ final class OrbWindowController {
             // Skip the hide if the user re-summoned in the meantime.
             if token == self.dismissGeneration && !self.state.isVisible {
                 self.panel.orderOut(nil)
+                self.panel.contentView = nil
             }
         }
     }

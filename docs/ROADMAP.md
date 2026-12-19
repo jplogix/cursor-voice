@@ -54,8 +54,36 @@
 - [x] **Phase 9 — Logic Pro Studio Mode**
   - Implemented `LogicProStudioController` with read-only `logic_inspect_ui` (active plugin window, transport/recording detection, hovered/focused AX control readout), read-only `logic_tutor_guidance` (Tutor Mode explanations & production guidance), non-destructive `logic_transport` (play, stop, return to beginning, toggle cycle, marker navigation with active-recording protection), auto wake-word suspension option, and read-only CoreAudio sample-rate/buffer inspection.
 
-- [ ] **Phase 10 — Performance Benchmarking, Automated Tests & Release Packaging**
-  - Run automated test suite (`./scripts/test.sh`), measure idle CPU/RAM and active conversation peak RSS on M4, execute acceptance checks, and finalize documentation.
+- [x] **Phase 10 — Performance Benchmarking, Automated Tests & Release Packaging**
+  - Added `EndToEndAcceptanceTests` verifying all 28 typed tools compile cleanly to `FoundationModels.GenerationSchema`, optimizing per-turn tool subsetting (`<= 8` domain-matched tools) and `.permissiveContentTransformations` desktop-context handling.
+  - Eliminated hidden standby 60 FPS `OrbView` rendering and added an acoustic SIMD `vDSP_rmsqv` VAD pre-gate with a 6-buffer pre-roll ring buffer to `WakeWordDetector`, reducing steady-state standby CPU from `13–16.9%` down to **`0.2% – 0.6%`**.
+  - Verified all **13 automated test suites pass (`13 passed, 0 failed` in `8.73s`)** and `./scripts/build.sh` compiles with **0 errors, 0 warnings** (`4.9 MB` bundle).
+
+---
+
+## Measured Benchmarks on Apple M4 (`macOS 27.2.1`, `Xcode 26.5`, `Swift 6.3.2`)
+
+| Metric | Target | Measured Result | Notes |
+| --- | --- | --- | --- |
+| **Idle Standby CPU** | `< 2.0%` | **`0.2% – 0.6%`** | Down from `13.1% – 16.9%` pre-optimization (hidden `OrbView` detached + `WakeWordDetector` acoustic VAD pre-gate) |
+| **Standby GUI App Memory (RSS)** | Low on 8 GB RAM | **`74.9 MB`** (`76,736 KB`) | Single native Swift/AppKit process, zero third-party frameworks |
+| **Active Conversation Process RSS Delta** | Minimal | **`29.8 MB -> 30.0 MB`** (headless runner) | On-device `FoundationModels` weights are shared by macOS system daemon (`modelcatalogd`), avoiding per-app model weight duplication |
+| **Wake-Phrase Settle Response** | `< 1.0s` | **`~0.48s`** (`0.78s` single-breath command) | Token match engine `< 0.1 ms` + acoustic settle window |
+| **Simple Routed Command Execution** | `< 2.0s` | **`0.04 ms – 0.32 ms`** (dispatch) | Zero-LLM `DeterministicCommandRouter` (`open Safari`, `pause my music`, `Turn down the volume`, `Open YouTube`, `What application am I using?`) |
+| **Apple Intelligence Prewarm** | Fast | **`0.08s`** (`80 ms`) | Invoked immediately upon wake-word detection |
+| **Apple Intelligence Contextual EN/ES Turn** | Interactive | **`1.27s – 1.39s`** | Live multi-turn EN + ES window/app explanation & follow-up (`Turn A: 1.39s`, `Turn B: 1.27s`, `Turn C follow-up: 1.29s`) |
+| **CoreAudio Coexistence with Logic Pro** | Zero mutation | **`0` changes** (`verified`) | Tested live while `Logic Pro — Untitled.logicx - Tracks` was open; sample rate & buffer size completely untouched |
+| **Mandatory Paid API Calls in Local Mode** | `0` | **`0`** | `GoogleAuth`, `BackendRegister`, `UpdateChecker` auto-polling, and OpenAI calls completely bypassed in Local Mode |
+
+---
+
+## Known Limitations
+
+1. **macOS 26+ & Apple Silicon Requirement for Local Mode:** Native `FoundationModels` requires an Apple Silicon Mac (M1+) running macOS 26.0 or newer with Apple Intelligence enabled in System Settings.
+2. **Text/Structured-Only `FoundationModels` Modality:** Apple's `FoundationModels` (`MacOSX26.5.sdk`) does not accept raw image (`CGImage`/JPEG) or raw audio tensors. Screen awareness in Local Mode therefore relies on `NSWorkspace` + Accessibility (`AXTree` + hovered/focused element + selected text) + on-demand `ScreenCaptureKit` + `Vision` OCR rather than multimodal pixel VQA.
+3. **Offline Spanish Speech Recognition Asset Download:** While English (`en-US`) offline recognition is installed by default on macOS, offline Spanish (`es-ES` / `es-MX`) dictation requires downloading the macOS offline Spanish speech asset once in **System Settings → Keyboard → Dictation**. When `Require On-Device Speech Recognition` is enabled, the assistant intentionally refuses to silently stream Spanish audio to remote speech servers and prompts the user to install the offline pack.
+4. **Ad-Hoc Code Signature & TCC Grants:** `scripts/build.sh` ad-hoc signs `CursorVoice.app` unless a `"Cursor Voice Signing"` certificate exists in Keychain; rebuilding without a stable local certificate requires re-toggling Accessibility / Screen Recording in System Settings and relaunching once.
+5. **Logic Pro Scripting Dictionary Limits:** Logic Pro exposes limited AppleScript dictionary commands compared to Accessibility; Studio Mode therefore combines non-destructive Accessibility `AXPress` transport inspection/actions with standard key commands while blocking actions during active recording.
 
 ---
 

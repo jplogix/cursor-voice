@@ -11,6 +11,7 @@ struct TestRunnerMain {
         await ToolRoutingAndSecurityTests.register(into: runner)
         await ContextAwarenessTests.register(into: runner)
         await StudioModeTests.register(into: runner)
+        await EndToEndAcceptanceTests.register(into: runner)
         let ok = await runner.runAll()
         if !ok {
             Foundation.exit(1)

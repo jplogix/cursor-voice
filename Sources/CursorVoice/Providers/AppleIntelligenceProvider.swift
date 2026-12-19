@@ -237,6 +237,7 @@ actor AppleIntelligenceSession: AIConversationSession {
     private let relay = ToolEventRelay()
 
     private var session: LanguageModelSession?
+    private var activeToolNames: [String] = []
     private var turns: [AIConversationTurn] = []
     private var rollingSummary: String?
     private var estimatedSessionTokens: Int = 0
@@ -284,6 +285,7 @@ actor AppleIntelligenceSession: AIConversationSession {
     func reset() {
         cancel()
         session = nil
+        activeToolNames = []
         rollingSummary = nil
         estimatedSessionTokens = 0
         turns = configuration.instructions.isEmpty
@@ -394,8 +396,18 @@ actor AppleIntelligenceSession: AIConversationSession {
             continuation.yield(.contextCompacted)
         }
 
-        if session == nil || session?.isResponding == true {
-            session = await buildUnderlyingSession()
+        // Determine lean domain-relevant tool subset (<= 8 tools) to keep on-device prefill fast,
+        // minimize KV-cache RAM on 8 GB M4 Macs, and stay well below SensitiveContentAnalysisML limits.
+        let desiredDescriptors = await resolveDesiredTools(for: turn)
+        let desiredNames = desiredDescriptors.map(\.name)
+        let usePermissiveTransform = (turn.contextSummary != nil)
+
+        if session == nil || session?.isResponding == true || desiredNames != activeToolNames {
+            session = await buildUnderlyingSession(
+                selectedDescriptors: desiredDescriptors,
+                permissiveTransformations: usePermissiveTransform,
+                includeRecentTurnsInInstructions: true
+            )
         }
         guard let activeSession = session else {
             throw AIProviderError.internalError("Could not initialize Apple Intelligence session.")
@@ -434,12 +446,27 @@ actor AppleIntelligenceSession: AIConversationSession {
                 return
             }
             if case .concurrentRequests = genErr, allowRetryOnOverflow {
-                session = await buildUnderlyingSession()
+                session = await buildUnderlyingSession(
+                    selectedDescriptors: desiredDescriptors,
+                    permissiveTransformations: usePermissiveTransform,
+                    includeRecentTurnsInInstructions: true
+                )
                 try await executeStreamingTurn(turn: turn, continuation: continuation, allowRetryOnOverflow: false)
                 return
             }
             throw await mapGenerationError(genErr, languageCode: turn.languageCode)
         } catch {
+            let nsErr = error as NSError
+            if nsErr.domain == "com.apple.SensitiveContentAnalysisML", allowRetryOnOverflow {
+                relay.detach()
+                session = await buildUnderlyingSession(
+                    selectedDescriptors: [],
+                    permissiveTransformations: true,
+                    includeRecentTurnsInInstructions: true
+                )
+                try await executeStreamingTurn(turn: turn, continuation: continuation, allowRetryOnOverflow: false)
+                return
+            }
             throw await mapGenerationError(error, languageCode: turn.languageCode)
         }
 
@@ -465,12 +492,75 @@ actor AppleIntelligenceSession: AIConversationSession {
         continuation.finish()
     }
 
-    private func buildUnderlyingSession() async -> LanguageModelSession {
+    private func resolveDesiredTools(for turn: AIUserTurn?) async -> [AIToolDescriptor] {
+        guard let executor = configuration.toolExecutor else { return [] }
+        let all = await executor.availableTools()
+        if all.count <= 8 { return all }
+        guard let turn else {
+            return Array(all.prefix(6))
+        }
+
+        // If desktop context is already attached for a pure screen/app explanation turn,
+        // keep tool overhead minimal so the model answers directly from the provided context.
+        let lower = turn.text.lowercased()
+        if turn.contextSummary != nil {
+            let minimalNames: Set<String> = ["frontmost_app", "inspect_screen_context", "logic_inspect_ui", "logic_tutor_guidance"]
+            return all.filter { minimalNames.contains($0.name) }
+        }
+
+        var scored: [(desc: AIToolDescriptor, score: Int)] = []
+        let categoryKeywords: [String: [String]] = [
+            "apps": ["app", "open", "launch", "switch", "window", "minimize", "quit", "close", "abre", "aplicación", "aplicacion", "ventana", "cierra", "salir"],
+            "media": ["music", "play", "pause", "resume", "stop", "song", "track", "next", "previous", "volume", "mute", "unmute", "louder", "quieter", "música", "musica", "canción", "cancion", "volumen", "silencia"],
+            "browser": ["browser", "safari", "chrome", "web", "website", "url", "http", "search", "youtube", "google", "tab", "back", "forward", "navegador", "buscar", "pestaña", "sitio"],
+            "macos": ["setting", "folder", "file", "download", "desktop", "document", "shortcut", "key", "system", "battery", "memory", "click", "button", "ajustes", "carpeta", "archivo", "atajo", "botón", "boton"],
+            "screen": ["screen", "window", "showing", "see", "read", "pantalla", "ventana", "muestra"],
+            "studio": ["logic", "cycle", "loop", "marker", "plugin", "eq", "compressor", "reverb", "mix", "recording", "bar", "beginning"]
+        ]
+
+        let matchedCategories = Set(categoryKeywords.compactMap { cat, words -> String? in
+            words.contains(where: { lower.contains($0) }) ? cat : nil
+        })
+
+        // Conversational / follow-up question with no computer-control keywords -> attach zero or read-only status tools only!
+        if matchedCategories.isEmpty {
+            let lightweightReadOnly: Set<String> = ["frontmost_app", "system_info", "media_now_playing"]
+            return all.filter { lightweightReadOnly.contains($0.name) }
+        }
+
+        for desc in all {
+            var s = 0
+            if matchedCategories.contains(desc.category) { s += 10 }
+            if lower.contains(desc.name.replacingOccurrences(of: "_", with: " ")) { s += 8 }
+            if ["open_app", "frontmost_app", "media_control", "volume_adjust", "browser_open_url", "browser_web_search"].contains(desc.name) {
+                s += 2
+            }
+            if s > 0 {
+                scored.append((desc, s))
+            }
+        }
+
+        return scored
+            .sorted { $0.score > $1.score }
+            .prefix(8)
+            .map(\.desc)
+    }
+
+    private func buildUnderlyingSession(
+        selectedDescriptors: [AIToolDescriptor]? = nil,
+        permissiveTransformations: Bool = false,
+        includeRecentTurnsInInstructions: Bool = false
+    ) async -> LanguageModelSession {
         var bridgedTools: [any FoundationModels.Tool] = []
-        if let executor = configuration.toolExecutor {
-            let descriptors = await executor.availableTools()
+        let descriptors: [AIToolDescriptor]
+        if let selectedDescriptors {
+            descriptors = selectedDescriptors
+        } else {
+            descriptors = await resolveDesiredTools(for: nil)
+        }
+
+        if let executor = configuration.toolExecutor, !descriptors.isEmpty {
             let relayRef = self.relay
-            // Keep tool set lean to preserve 8,192-token on-device context budget.
             for desc in descriptors {
                 if let tool = BridgedFoundationTool(
                     descriptor: desc,
@@ -481,15 +571,16 @@ actor AppleIntelligenceSession: AIConversationSession {
                 }
             }
         }
+        activeToolNames = descriptors.map(\.name)
 
         var composedInstructions = configuration.instructions
         if let summary = rollingSummary, !summary.isEmpty {
             composedInstructions += "\n\nCONVERSATION SUMMARY SO FAR:\n\(summary)"
         }
 
-        // Seed recent 2 user/assistant exchanges if rebuilding after compaction.
+        // Preserve recent user/assistant exchanges whenever rebuilding session across domain switches or compactions.
         let recentDialogue = turns.filter { $0.role == .user || $0.role == .assistant }.suffix(4)
-        if !recentDialogue.isEmpty && rollingSummary != nil {
+        if !recentDialogue.isEmpty && (rollingSummary != nil || includeRecentTurnsInInstructions) {
             let recap = recentDialogue.map { "\($0.role.rawValue.uppercased()): \($0.text)" }.joined(separator: "\n")
             composedInstructions += "\n\nRECENT TURNS:\n\(recap)"
         }
@@ -503,8 +594,12 @@ actor AppleIntelligenceSession: AIConversationSession {
         }
         estimatedSessionTokens = baseEstimate + toolsEstimate
 
+        let model = permissiveTransformations
+            ? SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+            : SystemLanguageModel.default
+
         return LanguageModelSession(
-            model: .default,
+            model: model,
             tools: bridgedTools,
             instructions: composedInstructions.isEmpty ? nil : composedInstructions
         )
@@ -610,6 +705,10 @@ actor AppleIntelligenceSession: AIConversationSession {
             }
         }
 
+        let nsErr = error as NSError
+        if nsErr.domain == "com.apple.SensitiveContentAnalysisML" {
+            return .guardrailBlocked(nsErr.localizedDescription)
+        }
         return .internalError(error.localizedDescription)
     }
 

@@ -38,11 +38,21 @@ final class WakeWordDetector {
     var strictOnDevice: Bool = true
 
     private(set) var isRunning = false
-    private var restartTimer: Timer?
+    private var useOnDeviceRecognition = true
     private var settleTimer: Timer?
     private var matchDeadlineTimer: Timer?
+    private var vadHangoverTimer: Timer?
     private var pendingMatch: WakePhraseMatch?
     private var levelFrameCounter: Int = 0
+
+    // Acoustic VAD pre-gate state (keeps standby CPU < 1% during silence while preserving leading syllables)
+    private let vadLock = NSLock()
+    private var preRollBuffers: [AVAudioPCMBuffer] = []
+    private let maxPreRollBuffers = 6
+    private var isSpeechBurstActive = false
+    private var activeBurstStartTime: Date?
+    /// Normalized RMS threshold (0..1, where rmsLevel multiplies raw RMS by 6.0).
+    private let vadActivationLevel: Float = 0.032
 
     func start(phrase: String,
                localeIdentifier: String = "en-US",
@@ -79,10 +89,12 @@ final class WakeWordDetector {
         isRunning = false
         invalidateTimers()
         pendingMatch = nil
-        task?.cancel()
-        task = nil
-        request?.endAudio()
-        request = nil
+        teardownActiveSpeechTask()
+        vadLock.lock()
+        preRollBuffers.removeAll()
+        isSpeechBurstActive = false
+        activeBurstStartTime = nil
+        vadLock.unlock()
         if engine.isRunning {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
@@ -213,13 +225,7 @@ final class WakeWordDetector {
 
         let (rec, useOnDevice) = resolved
         recognizer = rec
-
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        req.requiresOnDeviceRecognition = useOnDevice
-        req.contextualStrings = Array(Set([phrase, "oye jarvis", "hey jarvis"] + phraseTokens))
-        req.addsPunctuation = false
-        request = req
+        useOnDeviceRecognition = useOnDevice
 
         let input = engine.inputNode
         applyPreferredInputDevice(on: input)
@@ -231,16 +237,8 @@ final class WakeWordDetector {
         }
 
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            req.append(buffer)
-            guard let self else { return }
-            // Throttle standby RMS callbacks (~10 Hz) to keep idle CPU well below 2%.
-            self.levelFrameCounter += 1
-            if self.levelFrameCounter >= 4 {
-                self.levelFrameCounter = 0
-                let lvl = Self.rmsLevel(buffer: buffer)
-                self.onInputLevel?(lvl)
-            }
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
+            self?.processAudioTapBuffer(buffer)
         }
 
         engine.prepare()
@@ -251,6 +249,74 @@ final class WakeWordDetector {
             input.removeTap(onBus: 0)
             return
         }
+
+        isRunning = true
+    }
+
+    private func processAudioTapBuffer(_ buffer: AVAudioPCMBuffer) {
+        let lvl = Self.rmsLevel(buffer: buffer)
+        levelFrameCounter += 1
+        if levelFrameCounter >= 3 {
+            levelFrameCounter = 0
+            onInputLevel?(lvl)
+        }
+
+        guard let copy = Self.copyBuffer(buffer) else { return }
+
+        vadLock.lock()
+        let currentlyActive = isSpeechBurstActive
+        if !currentlyActive {
+            if lvl >= vadActivationLevel {
+                isSpeechBurstActive = true
+                activeBurstStartTime = Date()
+                let preRoll = preRollBuffers
+                preRollBuffers.removeAll()
+                vadLock.unlock()
+
+                DispatchQueue.main.async { [weak self] in
+                    self?.startRecognitionBurst(preRoll: preRoll, firstBuffer: copy)
+                }
+                return
+            } else {
+                preRollBuffers.append(copy)
+                if preRollBuffers.count > maxPreRollBuffers {
+                    preRollBuffers.removeFirst(preRollBuffers.count - maxPreRollBuffers)
+                }
+                vadLock.unlock()
+                return
+            }
+        }
+        let burstAge = activeBurstStartTime.map { Date().timeIntervalSince($0) } ?? 0
+        vadLock.unlock()
+
+        request?.append(copy)
+
+        if lvl >= vadActivationLevel {
+            DispatchQueue.main.async { [weak self] in
+                self?.refreshVADHangover(burstAge: burstAge)
+            }
+        }
+    }
+
+    private func startRecognitionBurst(preRoll: [AVAudioPCMBuffer], firstBuffer: AVAudioPCMBuffer) {
+        guard isRunning, let rec = recognizer, rec.isAvailable else {
+            endRecognitionBurst()
+            return
+        }
+
+        teardownActiveSpeechTask()
+
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.requiresOnDeviceRecognition = useOnDeviceRecognition
+        req.contextualStrings = Array(Set([phrase, "oye jarvis", "hey jarvis"] + phraseTokens))
+        req.addsPunctuation = false
+        request = req
+
+        for b in preRoll { req.append(b) }
+        req.append(firstBuffer)
+
+        refreshVADHangover(burstAge: 0)
 
         task = rec.recognitionTask(with: req) { [weak self] result, error in
             guard let self else { return }
@@ -263,28 +329,69 @@ final class WakeWordDetector {
                     }
                 }
             }
-            if let error {
-                let nsErr = error as NSError
-                // Codes 1110 (no speech) and 203/216 (cancel/retry) are normal standby rotations.
-                if ![1110, 203, 216, 301].contains(nsErr.code) {
-                    NSLog("WakeWord: cycling after code \(nsErr.code)")
-                }
+            if error != nil {
                 DispatchQueue.main.async {
                     if let confirmed = self.pendingMatch {
                         self.fireConfirmedMatch(confirmed)
-                    } else if self.isRunning {
-                        self.cycle()
+                    } else {
+                        self.endRecognitionBurst()
                     }
                 }
             }
         }
+    }
 
-        isRunning = true
-        // Rotate recognition buffer every 50s so transient memory stays tiny and hits no 60s task ceiling.
-        restartTimer = Timer.scheduledTimer(withTimeInterval: 50, repeats: true) { [weak self] _ in
-            guard let self, self.pendingMatch == nil else { return }
-            self.cycle()
+    private func refreshVADHangover(burstAge: TimeInterval) {
+        guard isRunning else { return }
+        // Rotate recognition burst if continuous room audio exceeds 45s without matching.
+        if burstAge > 45, pendingMatch == nil {
+            endRecognitionBurst()
+            return
         }
+        vadHangoverTimer?.invalidate()
+        vadHangoverTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: false) { [weak self] _ in
+            guard let self, self.pendingMatch == nil else { return }
+            self.endRecognitionBurst()
+        }
+    }
+
+    private func endRecognitionBurst() {
+        vadHangoverTimer?.invalidate()
+        vadHangoverTimer = nil
+        teardownActiveSpeechTask()
+        vadLock.lock()
+        isSpeechBurstActive = false
+        activeBurstStartTime = nil
+        vadLock.unlock()
+    }
+
+    private func teardownActiveSpeechTask() {
+        task?.cancel()
+        task = nil
+        request?.endAudio()
+        request = nil
+    }
+
+    private static func copyBuffer(_ src: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let dst = AVAudioPCMBuffer(pcmFormat: src.format, frameCapacity: src.frameLength) else {
+            return nil
+        }
+        dst.frameLength = src.frameLength
+        let channels = Int(src.format.channelCount)
+        let frames = Int(src.frameLength)
+        if let srcFloat = src.floatChannelData, let dstFloat = dst.floatChannelData {
+            for ch in 0..<channels {
+                memcpy(dstFloat[ch], srcFloat[ch], frames * MemoryLayout<Float>.size)
+            }
+            return dst
+        }
+        if let srcInt16 = src.int16ChannelData, let dstInt16 = dst.int16ChannelData {
+            for ch in 0..<channels {
+                memcpy(dstInt16[ch], srcInt16[ch], frames * MemoryLayout<Int16>.size)
+            }
+            return dst
+        }
+        return nil
     }
 
     private func handleCandidateMatch(_ match: WakePhraseMatch, isFinal: Bool) {
@@ -373,7 +480,7 @@ final class WakeWordDetector {
     }
 
     private func invalidateTimers() {
-        restartTimer?.invalidate(); restartTimer = nil
+        vadHangoverTimer?.invalidate(); vadHangoverTimer = nil
         settleTimer?.invalidate(); settleTimer = nil
         matchDeadlineTimer?.invalidate(); matchDeadlineTimer = nil
     }
