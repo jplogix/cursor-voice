@@ -1,13 +1,15 @@
 import Foundation
 import AppKit
+import AVFoundation
+import ServiceManagement
 import Combine
 
 struct HotkeySpec: Codable, Equatable {
-    var keyCode: UInt32       // Carbon virtual key code
+    var keyCode: UInt32         // Carbon virtual key code
     var carbonModifiers: UInt32 // Carbon modifier bitmask
 
     // Default: ⌃⌥/ (control+option+slash) — rarely used by anything else.
-    static let defaultSpec = HotkeySpec(keyCode: 44,  // /
+    static let defaultSpec = HotkeySpec(keyCode: 44, // /
                                         carbonModifiers: 4096 | 2048) // controlKey | optionKey
 
     var displayString: String {
@@ -56,54 +58,89 @@ struct HotkeySpec: Codable, Equatable {
 
 @MainActor
 final class SettingsStore: ObservableObject {
+    // MARK: - Provider & Credentials
+    @Published var selectedProvider: AIProviderID
     @Published var apiKey: String?
     @Published var model: String
     @Published var voice: String
-    @Published var hotkey: HotkeySpec
+
+    // MARK: - Assistant State & Wake Word
+    @Published var assistantEnabled: Bool
+    @Published var pauseListening: Bool
     @Published var wakeWordEnabled: Bool
     @Published var wakeWordPhrase: String
+    @Published var hotkey: HotkeySpec
+    /// Hotkey fallback mode: "toggle" or "pushToTalk".
+    @Published var interactionMode: String
+
+    // MARK: - Audio, Speech Recognition & Synthesis
     /// Core Audio UID of the chosen mic, or nil for the system default input.
     @Published var inputDeviceUID: String?
-    /// Opt-in: let the assistant run shell commands flagged as risky. Off by default.
-    @Published var allowRiskyShellCommands: Bool
-    /// Dry run: the assistant describes the actions it WOULD take instead of performing them.
-    @Published var dryRun: Bool
-    /// Spoken-response verbosity: "concise" · "normal" · "detailed".
-    @Published var verbosity: String
-    /// Tell the model the user's frontmost app at session start (app name only).
-    @Published var ambientContext: Bool
-    /// Vision-assist: proactively describe the screen aloud (low-vision users).
-    @Published var visionAssist: Bool
-    /// Hands-free: voice-only navigation — announce actions, prefer AX/keyboard.
-    @Published var handsFree: Bool
-    /// How the hotkey behaves: "toggle" (press to open/close) or "pushToTalk" (hold to talk).
-    @Published var interactionMode: String
-    /// Allow interrupting the assistant by speaking while it talks (barge-in).
-    /// Off by default — on speakers, the mic hears the assistant and it would
-    /// interrupt itself. Best enabled only with headphones.
+    /// Primary recognition locale ("en-US", "es-ES", "es-MX").
+    @Published var recognitionLanguage: String
+    /// Automatically detect spoken English vs Spanish per utterance.
+    @Published var autoDetectLanguage: Bool
+    /// Enforce on-device speech recognition in Local Mode (never transmit mic audio externally).
+    @Published var strictOnDeviceSpeech: Bool
+    /// Optional AVSpeechSynthesisVoice identifier (nil = auto-match best EN/ES voice).
+    @Published var spokenVoiceIdentifier: String?
+    /// AVSpeechUtterance rate (0.35 ... 0.65, default 0.50).
+    @Published var speechRate: Float
+    /// Initial silence timeout when listening starts (seconds).
+    @Published var listeningTimeoutSeconds: Double
+    /// Follow-up listening window after assistant finishes speaking (0 = disabled).
+    @Published var followUpTimeoutSeconds: Double
+    /// Allow voice barge-in while speaking (mainly for OpenAI Realtime + headphones).
     @Published var allowBargeIn: Bool
-    /// Orb color theme: "aurora" (default) · "ocean" · "sunset" · "forest" · "mono".
+
+    // MARK: - Context, Permissions & Security
+    /// Allow on-demand ScreenCaptureKit + Vision OCR when user asks about visual window content.
+    @Published var screenAwarenessEnabled: Bool
+    /// Share active frontmost application name as ambient context.
+    @Published var ambientContext: Bool
+    /// Enable low-risk computer-control actions automatically.
+    @Published var lowRiskToolsEnabled: Bool
+    /// Require explicit user confirmation dialog before sensitive actions (e.g. quitting apps, moving files).
+    @Published var confirmSensitiveActions: Bool
+    /// Opt-in: enable restricted raw shell / arbitrary AppleScript tools (OFF by default).
+    @Published var enableRestrictedScriptingTools: Bool
+    /// Legacy ShellRunner risky command opt-in (OFF by default).
+    @Published var allowRiskyShellCommands: Bool
+    /// User-approved macOS Shortcuts names (comma-separated or list).
+    @Published var approvedShortcutsList: String
+    /// Dry run: describe mutating actions without executing them.
+    @Published var dryRun: Bool
+
+    // MARK: - Logic Pro Studio Mode
+    @Published var studioModeEnabled: Bool
+    /// Tutor Mode: read-only explanations and production guidance without project mutations.
+    @Published var studioTutorMode: Bool
+    /// Automatically suspend wake-word detection while Logic Pro is frontmost/recording if toggled.
+    @Published var studioAutoSuspendWakeWord: Bool
+
+    // MARK: - System, Accessibility & Diagnostics
+    @Published var launchAtLogin: Bool
+    @Published var diagnosticLoggingEnabled: Bool
+    @Published var verbosity: String
+    @Published var visionAssist: Bool
+    @Published var handsFree: Bool
     @Published var orbTheme: String
 
-    private let keychain = KeychainStore(service: "com.cursorvoice.app", account: "openai-api-key")
+    private let openAIKeychain = KeychainStore(service: "com.cursorvoice.app", account: "openai-api-key")
     private let defaults = UserDefaults.standard
 
     init() {
-        self.apiKey = nil
-        self.model = defaults.string(forKey: "model") ?? "gpt-realtime-2"
+        let rawProvider = defaults.string(forKey: "selectedProvider") ?? AIProviderID.appleIntelligence.rawValue
+        self.selectedProvider = AIProviderID(rawValue: rawProvider) ?? .appleIntelligence
+        self.apiKey = try? openAIKeychain.read()
+        self.model = defaults.string(forKey: "model") ?? "gpt-realtime"
         self.voice = defaults.string(forKey: "voice") ?? "marin"
-        self.wakeWordEnabled = defaults.bool(forKey: "wakeWordEnabled")
-        self.wakeWordPhrase = defaults.string(forKey: "wakeWordPhrase") ?? "hey cursor"
-        self.inputDeviceUID = defaults.string(forKey: "inputDeviceUID")
-        self.allowRiskyShellCommands = defaults.bool(forKey: ShellRunner.allowRiskyKey)
-        self.dryRun = defaults.bool(forKey: "dryRun")
-        self.verbosity = defaults.string(forKey: "verbosity") ?? "normal"
-        self.ambientContext = defaults.object(forKey: "ambientContext") as? Bool ?? true
-        self.visionAssist = defaults.bool(forKey: "visionAssist")
-        self.handsFree = defaults.bool(forKey: "handsFree")
-        self.interactionMode = defaults.string(forKey: "interactionMode") ?? "toggle"
-        self.allowBargeIn = defaults.object(forKey: "allowBargeIn") as? Bool ?? true
-        self.orbTheme = defaults.string(forKey: "orbTheme") ?? "aurora"
+
+        self.assistantEnabled = defaults.object(forKey: "assistantEnabled") as? Bool ?? true
+        self.pauseListening = defaults.bool(forKey: "pauseListening")
+        self.wakeWordEnabled = defaults.object(forKey: "wakeWordEnabled") as? Bool ?? true
+        self.wakeWordPhrase = defaults.string(forKey: "wakeWordPhrase") ?? "Hey Jarvis"
+        self.interactionMode = defaults.string(forKey: "interactionMode") ?? "pushToTalk"
 
         if let data = defaults.data(forKey: "hotkey"),
            let spec = try? JSONDecoder().decode(HotkeySpec.self, from: data) {
@@ -112,13 +149,60 @@ final class SettingsStore: ObservableObject {
             self.hotkey = .defaultSpec
         }
 
-        self.apiKey = try? keychain.read()
+        self.inputDeviceUID = defaults.string(forKey: "inputDeviceUID")
+        self.recognitionLanguage = defaults.string(forKey: "recognitionLanguage") ?? "en-US"
+        self.autoDetectLanguage = defaults.object(forKey: "autoDetectLanguage") as? Bool ?? true
+        self.strictOnDeviceSpeech = defaults.object(forKey: "strictOnDeviceSpeech") as? Bool ?? true
+        self.spokenVoiceIdentifier = defaults.string(forKey: "spokenVoiceIdentifier")
+        let savedRate = defaults.object(forKey: "speechRate") as? Float ?? AVSpeechUtteranceDefaultSpeechRate
+        self.speechRate = min(0.68, max(0.32, savedRate))
+        self.listeningTimeoutSeconds = defaults.object(forKey: "listeningTimeoutSeconds") as? Double ?? 6.0
+        self.followUpTimeoutSeconds = defaults.object(forKey: "followUpTimeoutSeconds") as? Double ?? 4.5
+        self.allowBargeIn = defaults.object(forKey: "allowBargeIn") as? Bool ?? false
+
+        self.screenAwarenessEnabled = defaults.object(forKey: "screenAwarenessEnabled") as? Bool ?? true
+        self.ambientContext = defaults.object(forKey: "ambientContext") as? Bool ?? true
+        self.lowRiskToolsEnabled = defaults.object(forKey: "lowRiskToolsEnabled") as? Bool ?? true
+        self.confirmSensitiveActions = defaults.object(forKey: "confirmSensitiveActions") as? Bool ?? true
+        self.enableRestrictedScriptingTools = defaults.bool(forKey: "enableRestrictedScriptingTools")
+        self.allowRiskyShellCommands = defaults.bool(forKey: ShellRunner.allowRiskyKey)
+        self.approvedShortcutsList = defaults.string(forKey: "approvedShortcutsList") ?? ""
+        self.dryRun = defaults.bool(forKey: "dryRun")
+
+        self.studioModeEnabled = defaults.bool(forKey: "studioModeEnabled")
+        self.studioTutorMode = defaults.object(forKey: "studioTutorMode") as? Bool ?? true
+        self.studioAutoSuspendWakeWord = defaults.bool(forKey: "studioAutoSuspendWakeWord")
+
+        self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        self.diagnosticLoggingEnabled = defaults.bool(forKey: "diagnosticLoggingEnabled")
+        self.verbosity = defaults.string(forKey: "verbosity") ?? "concise"
+        self.visionAssist = defaults.bool(forKey: "visionAssist")
+        self.handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
+        self.orbTheme = defaults.string(forKey: "orbTheme") ?? "aurora"
+    }
+
+    var isLocalMode: Bool { selectedProvider.isLocal }
+
+    var approvedShortcutNames: Set<String> {
+        Set(
+            approvedShortcutsList
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    // MARK: - Mutators
+
+    func setSelectedProvider(_ p: AIProviderID) {
+        selectedProvider = p
+        defaults.set(p.rawValue, forKey: "selectedProvider")
     }
 
     func setAPIKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         apiKey = trimmed.isEmpty ? nil : trimmed
-        try? keychain.write(trimmed)
+        try? openAIKeychain.write(trimmed)
     }
 
     func setHotkey(_ spec: HotkeySpec) {
@@ -128,17 +212,54 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    func setAssistantEnabled(_ v: Bool) { assistantEnabled = v; defaults.set(v, forKey: "assistantEnabled") }
+    func setPauseListening(_ v: Bool) { pauseListening = v; defaults.set(v, forKey: "pauseListening") }
     func setModel(_ value: String) { model = value; defaults.set(value, forKey: "model") }
     func setVoice(_ value: String) { voice = value; defaults.set(value, forKey: "voice") }
     func setInputDeviceUID(_ uid: String?) {
         inputDeviceUID = uid
-        if let uid = uid { defaults.set(uid, forKey: "inputDeviceUID") }
+        if let uid, !uid.isEmpty { defaults.set(uid, forKey: "inputDeviceUID") }
         else { defaults.removeObject(forKey: "inputDeviceUID") }
     }
     func setWakeWordEnabled(_ v: Bool) { wakeWordEnabled = v; defaults.set(v, forKey: "wakeWordEnabled") }
     func setWakeWordPhrase(_ v: String) { wakeWordPhrase = v; defaults.set(v, forKey: "wakeWordPhrase") }
+    func setRecognitionLanguage(_ v: String) { recognitionLanguage = v; defaults.set(v, forKey: "recognitionLanguage") }
+    func setAutoDetectLanguage(_ v: Bool) { autoDetectLanguage = v; defaults.set(v, forKey: "autoDetectLanguage") }
+    func setStrictOnDeviceSpeech(_ v: Bool) { strictOnDeviceSpeech = v; defaults.set(v, forKey: "strictOnDeviceSpeech") }
+    func setSpokenVoiceIdentifier(_ v: String?) {
+        spokenVoiceIdentifier = (v?.isEmpty == true) ? nil : v
+        if let id = spokenVoiceIdentifier { defaults.set(id, forKey: "spokenVoiceIdentifier") }
+        else { defaults.removeObject(forKey: "spokenVoiceIdentifier") }
+    }
+    func setSpeechRate(_ v: Float) {
+        let clamped = min(0.68, max(0.32, v))
+        speechRate = clamped
+        defaults.set(clamped, forKey: "speechRate")
+    }
+    func setListeningTimeoutSeconds(_ v: Double) {
+        let clamped = min(20.0, max(2.0, v))
+        listeningTimeoutSeconds = clamped
+        defaults.set(clamped, forKey: "listeningTimeoutSeconds")
+    }
+    func setFollowUpTimeoutSeconds(_ v: Double) {
+        let clamped = min(15.0, max(0.0, v))
+        followUpTimeoutSeconds = clamped
+        defaults.set(clamped, forKey: "followUpTimeoutSeconds")
+    }
+    func setScreenAwarenessEnabled(_ v: Bool) { screenAwarenessEnabled = v; defaults.set(v, forKey: "screenAwarenessEnabled") }
+    func setLowRiskToolsEnabled(_ v: Bool) { lowRiskToolsEnabled = v; defaults.set(v, forKey: "lowRiskToolsEnabled") }
+    func setConfirmSensitiveActions(_ v: Bool) { confirmSensitiveActions = v; defaults.set(v, forKey: "confirmSensitiveActions") }
+    func setEnableRestrictedScriptingTools(_ v: Bool) {
+        enableRestrictedScriptingTools = v
+        defaults.set(v, forKey: "enableRestrictedScriptingTools")
+    }
     func setAllowRiskyShellCommands(_ v: Bool) { allowRiskyShellCommands = v; defaults.set(v, forKey: ShellRunner.allowRiskyKey) }
+    func setApprovedShortcutsList(_ v: String) { approvedShortcutsList = v; defaults.set(v, forKey: "approvedShortcutsList") }
     func setDryRun(_ v: Bool) { dryRun = v; defaults.set(v, forKey: "dryRun") }
+    func setStudioModeEnabled(_ v: Bool) { studioModeEnabled = v; defaults.set(v, forKey: "studioModeEnabled") }
+    func setStudioTutorMode(_ v: Bool) { studioTutorMode = v; defaults.set(v, forKey: "studioTutorMode") }
+    func setStudioAutoSuspendWakeWord(_ v: Bool) { studioAutoSuspendWakeWord = v; defaults.set(v, forKey: "studioAutoSuspendWakeWord") }
+    func setDiagnosticLoggingEnabled(_ v: Bool) { diagnosticLoggingEnabled = v; defaults.set(v, forKey: "diagnosticLoggingEnabled") }
     func setVerbosity(_ v: String) { verbosity = v; defaults.set(v, forKey: "verbosity") }
     func setAmbientContext(_ v: Bool) { ambientContext = v; defaults.set(v, forKey: "ambientContext") }
     func setVisionAssist(_ v: Bool) { visionAssist = v; defaults.set(v, forKey: "visionAssist") }
@@ -147,37 +268,74 @@ final class SettingsStore: ObservableObject {
     func setAllowBargeIn(_ v: Bool) { allowBargeIn = v; defaults.set(v, forKey: "allowBargeIn") }
     func setOrbTheme(_ v: String) { orbTheme = v; defaults.set(v, forKey: "orbTheme") }
 
-    /// Wipe persisted UserDefaults + Keychain and reset published state to defaults.
-    /// The app keeps running; user can re-enter the API key afterwards.
-    func resetAll() {
-        for key in ["hotkey", "model", "voice", "wakeWordEnabled", "wakeWordPhrase", "inputDeviceUID", ShellRunner.allowRiskyKey, "dryRun", "verbosity", "ambientContext", "visionAssist", "handsFree", "interactionMode", "allowBargeIn", "orbTheme"] {
-            defaults.removeObject(forKey: key)
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        } catch {
+            NSLog("SettingsStore: launchAtLogin failed: \(error.localizedDescription)")
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
-        try? keychain.write("")
+    }
+
+    func resetAll() {
+        let keys = [
+            "selectedProvider", "hotkey", "model", "voice", "assistantEnabled", "pauseListening",
+            "wakeWordEnabled", "wakeWordPhrase", "inputDeviceUID", "recognitionLanguage",
+            "autoDetectLanguage", "strictOnDeviceSpeech", "spokenVoiceIdentifier", "speechRate",
+            "listeningTimeoutSeconds", "followUpTimeoutSeconds", "screenAwarenessEnabled",
+            "lowRiskToolsEnabled", "confirmSensitiveActions", "enableRestrictedScriptingTools",
+            ShellRunner.allowRiskyKey, "approvedShortcutsList", "dryRun", "studioModeEnabled",
+            "studioTutorMode", "studioAutoSuspendWakeWord", "diagnosticLoggingEnabled",
+            "verbosity", "ambientContext", "visionAssist", "handsFree", "interactionMode",
+            "allowBargeIn", "orbTheme"
+        ]
+        for key in keys { defaults.removeObject(forKey: key) }
+        try? openAIKeychain.write("")
+
+        selectedProvider = .appleIntelligence
         apiKey = nil
-        model = "gpt-realtime-2"
+        model = "gpt-realtime"
         voice = "marin"
+        assistantEnabled = true
+        pauseListening = false
+        wakeWordEnabled = true
+        wakeWordPhrase = "Hey Jarvis"
         hotkey = .defaultSpec
-        wakeWordEnabled = false
-        wakeWordPhrase = "hey cursor"
+        interactionMode = "pushToTalk"
         inputDeviceUID = nil
-        allowRiskyShellCommands = false
-        dryRun = false
-        verbosity = "normal"
+        recognitionLanguage = "en-US"
+        autoDetectLanguage = true
+        strictOnDeviceSpeech = true
+        spokenVoiceIdentifier = nil
+        speechRate = AVSpeechUtteranceDefaultSpeechRate
+        listeningTimeoutSeconds = 6.0
+        followUpTimeoutSeconds = 4.5
+        allowBargeIn = false
+        screenAwarenessEnabled = true
         ambientContext = true
+        lowRiskToolsEnabled = true
+        confirmSensitiveActions = true
+        enableRestrictedScriptingTools = false
+        allowRiskyShellCommands = false
+        approvedShortcutsList = ""
+        dryRun = false
+        studioModeEnabled = false
+        studioTutorMode = true
+        studioAutoSuspendWakeWord = false
+        diagnosticLoggingEnabled = false
+        verbosity = "concise"
         visionAssist = false
-        handsFree = false
-        interactionMode = "toggle"
-        allowBargeIn = true
+        handsFree = true
         orbTheme = "aurora"
     }
 
     func openSettings() {
         NSApp.activate(ignoringOtherApps: true)
-        if #available(macOS 14, *) {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        } else {
-            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-        }
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 }

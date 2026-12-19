@@ -30,8 +30,11 @@
   - Implemented `AppleIntelligenceProvider` and `AppleIntelligenceSession` using Apple's `FoundationModels` framework (`SystemLanguageModel.default`, `LanguageModelSession`, `@Generable`, `DynamicGenerationSchema`).
   - Verified live availability detection, English & Spanish generation, token-stream snapshots, structured generation (`StructuredCommandAnalysis`, `LocalConversationSummary`), native tool calling (`BridgedFoundationTool`), context-window compaction, cancellation, and error mapping on Apple M4.
 
-- [ ] **Phase 4 — Hands-Free Audio Pipeline**
-  - Implement 7-state `AssistantStateMachine`, `"Hey Jarvis"` wake-word detection (zero background transcript logging, selected mic UID support), bilingual EN/ES `NativeSpeechRecognizer` with VAD & end-of-speech detection, `NativeSpeechSynthesizer` with echo/self-trigger prevention, follow-up conversation window, and push-to-talk fallback.
+- [x] **Phase 4 — Hands-Free Audio Pipeline**
+  - Implemented 7-state `AssistantStateMachine` (`disabled`, `standby`, `listening`, `processing`, `executingAction`, `speaking`, `error`) with live microphone/screen transparency flags.
+  - Upgraded `WakeWordDetector` to `"Hey Jarvis"` default, removed all background speech transcript logging, added CoreAudio input UID binding, bilingual `"Hey/Oye Jarvis"` support, single-breath trailing command capture, and anti-false-trigger multi-token matching.
+  - Added `NativeSpeechRecognizer` (EN/ES + `NLLanguageRecognizer` auto-detection, VAD, end-of-speech silence detection, strict offline mode) and `NativeSpeechSynthesizer` (`AVSpeechSynthesizer` EN/ES voice matching, speech rate, immediate interruption, acoustic tail guard, and follow-up conversation loop).
+  - Decoupled `App.swift` and `AppCoordinator.swift` from mandatory `GoogleAuth`/`SignInGate` and unsolicited `UpdateChecker` polling.
 
 - [ ] **Phase 5 — Typed Computer Control & Deterministic Router**
   - Implement narrowly scoped tools for Applications, Media/Volume, Browser, and macOS operations plus `DeterministicCommandRouter` for sub-second common EN/ES commands with verified execution results.

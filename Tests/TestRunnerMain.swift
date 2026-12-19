@@ -7,6 +7,7 @@ struct TestRunnerMain {
         print("================================")
         let runner = TestSuiteRunner()
         await ProviderAndAppleIntelligenceTests.register(into: runner)
+        await AudioAndStateMachineTests.register(into: runner)
         let ok = await runner.runAll()
         if !ok {
             Foundation.exit(1)

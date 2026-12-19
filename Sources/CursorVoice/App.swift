@@ -8,9 +8,9 @@ struct CursorVoiceApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(coordinator: appDelegate.coordinator)
+            MenuContent(coordinator: appDelegate.coordinator, settings: appDelegate.settings)
         } label: {
-            Image(nsImage: MenuBarIcon.image)
+            MenuBarStatusLabel(stateMachine: appDelegate.coordinator.stateMachine, settings: appDelegate.settings)
         }
 
         Settings {
@@ -21,28 +21,94 @@ struct CursorVoiceApp: App {
     }
 }
 
-/// Menu-bar dropdown. `SettingsLink` reliably opens/focuses the Settings
-/// scene; a simultaneous tap gesture also activates the app and pulls the
-/// window to the front (accessory apps otherwise open it behind others, and
-/// it must re-front when already open).
-private struct MenuContent: View {
-    let coordinator: AppCoordinator
+/// Transparent menu bar icon + subtle live mic/screen activity badge.
+private struct MenuBarStatusLabel: View {
+    @ObservedObject var stateMachine: AssistantStateMachine
+    @ObservedObject var settings: SettingsStore
 
     var body: some View {
-        Button("Summon Orb") { coordinator.toggle() }
-        Button("Stop & Dismiss") { coordinator.deactivate() }
-            .keyboardShortcut(".")
+        HStack(spacing: 3) {
+            Image(nsImage: MenuBarIcon.image)
+            if stateMachine.isScreenCaptureActive {
+                Image(systemName: "rectangle.dashed.badge.record")
+                    .help("Capturing on-demand screen context")
+            } else if stateMachine.state == .listening {
+                Image(systemName: "mic.fill")
+                    .help("Microphone actively listening to your request")
+            } else if !settings.assistantEnabled || settings.pauseListening {
+                Image(systemName: "mic.slash")
+                    .help("Voice listening paused or disabled")
+            }
+        }
+    }
+}
+
+/// Menu-bar dropdown providing direct hands-free, privacy, and emergency controls.
+private struct MenuContent: View {
+    @ObservedObject var coordinator: AppCoordinator
+    @ObservedObject var settings: SettingsStore
+
+    private var versionString: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.0"
+    }
+
+    var body: some View {
+        // Live status & processing mode transparency
+        Text("\(coordinator.stateMachine.state.label) · \(settings.isLocalMode ? "Local Mode" : "Cloud Mode")")
+            .font(.caption)
+
+        if coordinator.stateMachine.isMicrophoneCapturing {
+            Text(coordinator.stateMachine.state == .listening
+                 ? "● Mic Active (Transcribing Command)"
+                 : "○ Standby Wake Phrase (\"\(settings.wakeWordPhrase)\")")
+                .font(.caption2)
+        } else {
+            Text("○ Microphone Inactive")
+                .font(.caption2)
+        }
+
+        if coordinator.stateMachine.isScreenCaptureActive {
+            Text("● Capturing Screen Context…")
+                .font(.caption2)
+        }
+
         Divider()
+
+        Button(settings.assistantEnabled ? "Disable Assistant" : "Enable Assistant") {
+            settings.setAssistantEnabled(!settings.assistantEnabled)
+        }
+
+        Button(settings.pauseListening ? "Resume Wake-Word Listening" : "Pause Listening") {
+            settings.setPauseListening(!settings.pauseListening)
+        }
+        .disabled(!settings.assistantEnabled)
+
+        Divider()
+
+        Button("Start Conversation") {
+            coordinator.startManualConversation()
+        }
+        .disabled(!settings.assistantEnabled)
+
+        Button("Cancel Current Task / Stop") {
+            coordinator.emergencyStop()
+        }
+        .keyboardShortcut(".")
+
+        if settings.studioModeEnabled {
+            Divider()
+            Text("Studio Mode: \(settings.studioTutorMode ? "Tutor (Read-Only)" : "Active")")
+                .font(.caption2)
+        }
+
+        Divider()
+
         SettingsLink { Text("Settings…") }
             .keyboardShortcut(",")
             .simultaneousGesture(TapGesture().onEnded { Self.frontSettings() })
-        SettingsLink { Text("Check for Updates…") }
-            .simultaneousGesture(TapGesture().onEnded {
-                Task { await UpdateChecker.shared.check() }
-                Self.frontSettings()
-            })
+
         Divider()
-        Text("Cursor Voice v\((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")")
+        Text("Cursor Voice v\(versionString)")
         Button("Quit Cursor Voice") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
@@ -62,18 +128,20 @@ private struct MenuContent: View {
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     let settings = SettingsStore()
     lazy var coordinator: AppCoordinator = AppCoordinator(settings: settings)
-    private var bag = Set<AnyCancellable>()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Register for cursorvoice:// URLs (marketplace "Install in app" deep link).
         NSAppleEventManager.shared().setEventHandler(
-            self, andSelector: #selector(handleURLEvent(_:reply:)),
-            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+            self,
+            andSelector: #selector(handleURLEvent(_:reply:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
     }
 
-    /// Also handles URLs delivered via the modern AppKit path.
     func application(_ application: NSApplication, open urls: [URL]) {
-        urls.forEach { PluginInstaller.handle($0) }
+        for url in urls {
+            PluginInstaller.handle(url)
+        }
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
@@ -85,40 +153,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         coordinator.start()
-        // Trigger system permission prompts up front so they never appear
-        // mid-conversation. Non-blocking — features degrade if declined.
-        Task { @MainActor in await PermissionsOnboarding.requestAll() }
-        // Check for updates on launch and periodically thereafter (every 6h).
-        UpdateChecker.shared.startPeriodicCheck()
-        // Also re-check whenever the app is brought to the front (throttled to
-        // once an hour) so it stays current without waiting on the timer.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-        ) { _ in Task { @MainActor in await UpdateChecker.shared.checkThrottled() } }
-        // Not signed in → full-screen welcome / sign-in gate.
-        // Signed in → the brand intro (first launch only).
-        if GoogleAuth.shared.identity == nil {
-            SignInGate.presentIfNeeded()
-        } else {
-            LaunchOverlay.play()
-            // Let the brand intro finish, then run the guided first-run tour.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.2) { [settings] in
-                FirstRunOnboarding.presentIfNeeded(settings: settings)
-            }
+        // Request Microphone / Speech / Accessibility / Screen permissions non-blockingly.
+        // Note: No Google OAuth sign-in gate and no unsolicited GitHub auto-update polling in Local Mode.
+        Task { @MainActor in
+            await PermissionsOnboarding.requestAll()
         }
-
-        // First sign-in on a fresh install → kick off the guided tour once the
-        // sign-in gate has dismissed.
-        GoogleAuth.shared.$identity
-            .dropFirst()
-            .receive(on: RunLoop.main)
-            .sink { [settings] id in
-                guard id != nil, !FirstRunOnboarding.hasCompleted else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                    FirstRunOnboarding.presentIfNeeded(settings: settings)
-                }
-            }
-            .store(in: &bag)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
