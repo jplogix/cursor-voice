@@ -76,6 +76,12 @@ final class AppCoordinator: ObservableObject {
                     focusQuery: focusQuery
                 )
                 return snap.toToolDictionary()
+            },
+            studioToolProvider: {
+                LogicProStudioController.studioTools
+            },
+            studioToolExecutor: { toolName, args in
+                await LogicProStudioController.execute(toolName: toolName, arguments: args)
             }
         )
         self.toolExecutor = controlService

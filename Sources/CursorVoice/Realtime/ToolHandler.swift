@@ -1401,15 +1401,17 @@ actor ToolHandler {
     /// Clipboard-based paste for fast bulk text entry. Stashes the existing
     /// pasteboard, writes the text, sends Cmd+V, then restores.
     private func pasteText(_ text: String) async {
-        let pb = NSPasteboard.general
-        let saved = await MainActor.run { pb.string(forType: .string) }
-        await MainActor.run {
+        let saved = await MainActor.run {
+            let pb = NSPasteboard.general
+            let existing = pb.string(forType: .string)
             pb.clearContents()
             pb.setString(text, forType: .string)
+            return existing
         }
         InputSynth.pressKey("v", modifiers: ["cmd"])
         try? await Task.sleep(nanoseconds: 250_000_000)
         await MainActor.run {
+            let pb = NSPasteboard.general
             pb.clearContents()
             if let s = saved { pb.setString(s, forType: .string) }
         }

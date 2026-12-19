@@ -74,8 +74,10 @@ enum SignInGate {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             w.animator().alphaValue = 0
         }, completionHandler: {
-            w.orderOut(nil)
-            window = nil
+            Task { @MainActor in
+                w.orderOut(nil)
+                window = nil
+            }
         })
     }
 }

@@ -45,14 +45,14 @@
   - Implemented `ContextAwarenessService` combining `NSWorkspace`, Accessibility (active window title, selected text, focused control, `AXUIElementCopyElementAtPosition` control under cursor, and `AXTree`), and strictly on-demand `ScreenCaptureKit` + `Vision` OCR.
   - Verified zero continuous screen capture, immediate image buffer release in Local Mode, transparent menu-bar screen capture indicator, and `<UNTRUSTED_DESKTOP_CONTEXT>` prompt-injection framing.
 
-- [ ] **Phase 7 — Settings & Menu Bar**
-  - Extend existing SwiftUI Settings and `MenuBarExtra` with provider picker & live availability, `"Hey Jarvis"` wake phrase, mic/language/voice/rate controls, follow-up timeout, screen awareness toggle, tool permissions & confirmations, launch-at-login (`SMAppService`), pause listening, transparent mic/screen indicators, and Keychain credential storage.
+- [x] **Phase 7 — Settings & Menu Bar**
+  - Extended SwiftUI `SettingsView` (`General`, `Voice & Audio`, `Security`, `Permissions`, `Studio`, `Commands`, `Advanced`) and `MenuBarExtra` with live Local/Cloud badge, provider availability & capabilities, `"Hey Jarvis"` wake phrase, CoreAudio microphone selector, EN/ES recognition & offline asset diagnostics, spoken voice preview & rate slider, follow-up timeout, launch-at-login (`SMAppService`), pause listening, and transparent live mic/screen indicators.
 
-- [ ] **Phase 8 — Security & Privacy Hardening**
-  - Enforce `ToolPermissionManager` (`lowRisk`, `sensitive` with interactive confirmation, `disabledByDefault` for raw shell/AppleScript), untrusted data framing, strict Local Mode network isolation, user-visible Action History log, and instant Emergency Stop.
+- [x] **Phase 8 — Security & Privacy Hardening**
+  - Enforced `ToolPermissionManager` across all providers and deterministic router (`readOnly`, `lowRisk`, `sensitive` with native `NSAlert` confirmation, and `disabledByDefault` for `run_shell` / `run_applescript` / `browser_run_js`), HTTP(S) URL validation, credential directory blocking (`~/.ssh`, Keychains, TCC), keyboard shortcut safety checks, approved macOS Shortcuts allowlist, Action History UI, and Emergency Stop.
 
-- [ ] **Phase 9 — Logic Pro Studio Mode**
-  - Implement optional Studio Mode with safe Logic Pro transport controls (play, stop, return to beginning, toggle cycle, marker navigation), active plugin/control inspection, read-only Tutor Mode, automatic wake-word suspension option during recording, and zero CoreAudio sample-rate/buffer mutation.
+- [x] **Phase 9 — Logic Pro Studio Mode**
+  - Implemented `LogicProStudioController` with read-only `logic_inspect_ui` (active plugin window, transport/recording detection, hovered/focused AX control readout), read-only `logic_tutor_guidance` (Tutor Mode explanations & production guidance), non-destructive `logic_transport` (play, stop, return to beginning, toggle cycle, marker navigation with active-recording protection), auto wake-word suspension option, and read-only CoreAudio sample-rate/buffer inspection.
 
 - [ ] **Phase 10 — Performance Benchmarking, Automated Tests & Release Packaging**
   - Run automated test suite (`./scripts/test.sh`), measure idle CPU/RAM and active conversation peak RSS on M4, execute acceptance checks, and finalize documentation.

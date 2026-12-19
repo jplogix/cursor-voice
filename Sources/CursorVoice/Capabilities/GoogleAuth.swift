@@ -234,7 +234,7 @@ final class GoogleAuth: ObservableObject {
 /// Minimal one-shot loopback HTTP server: accepts a single GET request on an
 /// ephemeral localhost port, extracts ?code= (or ?error=), responds with a
 /// "you can close this tab" page, then reports the code.
-final class LoopbackServer {
+final class LoopbackServer: @unchecked Sendable {
     private var listener: NWListener?
     private var onCode: ((String?) -> Void)?
 

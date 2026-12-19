@@ -27,7 +27,7 @@ struct PermissionsView: View {
                 }
                 row(name: "Speech Recognition",
                     granted: speechGranted,
-                    hint: "Required for the \"Hey Cursor\" wake word.",
+                    hint: "Required for on-device wake-word (\"Hey Jarvis\") and voice transcription.",
                     anchor: "Privacy_SpeechRecognition") {
                     SFSpeechRecognizer.requestAuthorization { _ in
                         DispatchQueue.main.async { refresh() }
