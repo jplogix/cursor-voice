@@ -1,0 +1,58 @@
+# Project Roadmap
+
+## Target Baseline
+- **Hardware:** Mac mini M4, 8 GB RAM
+- **OS / SDK:** macOS 26.0+ (verified on macOS 27.2.1, Xcode 26.5, Swift 6.3.2)
+- **Primary Mode:** 100% local Apple Intelligence (`FoundationModels`) + native Speech/AVFoundation
+
+---
+
+## Phase Status
+
+- [x] **Phase 0 — Repository & Environment Audit**
+  - Audited all 45 upstream Swift source files, entitlements, scripts, and MIT license.
+  - Verified unmodified upstream `./scripts/build.sh` build (`v0.8.1.0`, 4.0 MB bundle).
+  - Verified live `FoundationModels` (`SystemLanguageModel.default.isAvailable == true`, 8192 context window, 24 languages incl. EN/ES, `< 1s` warm tool-calling, text/structured-only modality) and native Speech/AVSpeechSynthesis capabilities.
+  - Identified undocumented upstream `GoogleAuth` sign-in gate, `BackendRegister` call, `UpdateChecker` upstream auto-overwriter, wake-word transcript logging, and unrestricted `run_shell` / `run_applescript` exposure.
+  - Documented in `docs/UPSTREAM_AUDIT.md`.
+
+- [x] **Phase 1 — Fork & Project Organization**
+  - Created fork `jplogix/cursor-voice` on GitHub (`origin`) and preserved `upstream` (`cursorvoice/cursor-voice`, push disabled) with original commit history and MIT license on `main`.
+  - Created and pushed `feature/apple-intelligence-provider` branch.
+  - Authored `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/SECURITY.md`, `docs/TESTING.md`.
+
+- [ ] **Phase 2 — AI Provider Abstraction**
+  - Decouple `AppCoordinator` from `RealtimeClient` and `GoogleAuth`.
+  - Introduce `AIProvider`, `AIConversationSession`, `AIProviderCapabilities`, `AppleIntelligenceProvider` (default), `OpenAIRealtimeProvider` (optional), `MockAIProvider` (testing), and extension descriptors for Ollama, Gemini, and Anthropic.
+
+- [ ] **Phase 3 — Native Apple Intelligence Integration**
+  - Implement `FoundationModels` session lifecycle, availability diagnostics, streaming output, `@Generable` / `DynamicGenerationSchema` tool calling, token-budget context compaction & summarization, cancellation, and localized error recovery.
+
+- [ ] **Phase 4 — Hands-Free Audio Pipeline**
+  - Implement 7-state `AssistantStateMachine`, `"Hey Jarvis"` wake-word detection (zero background transcript logging, selected mic UID support), bilingual EN/ES `NativeSpeechRecognizer` with VAD & end-of-speech detection, `NativeSpeechSynthesizer` with echo/self-trigger prevention, follow-up conversation window, and push-to-talk fallback.
+
+- [ ] **Phase 5 — Typed Computer Control & Deterministic Router**
+  - Implement narrowly scoped tools for Applications, Media/Volume, Browser, and macOS operations plus `DeterministicCommandRouter` for sub-second common EN/ES commands with verified execution results.
+
+- [ ] **Phase 6 — Application & Screen Awareness**
+  - Implement on-demand `ContextAwarenessService` combining `NSWorkspace`, Accessibility (`AXTree` + selected text + focused element), and on-demand `ScreenCaptureKit` + `Vision` OCR with immediate image buffer release.
+
+- [ ] **Phase 7 — Settings & Menu Bar**
+  - Extend existing SwiftUI Settings and `MenuBarExtra` with provider picker & live availability, `"Hey Jarvis"` wake phrase, mic/language/voice/rate controls, follow-up timeout, screen awareness toggle, tool permissions & confirmations, launch-at-login (`SMAppService`), pause listening, transparent mic/screen indicators, and Keychain credential storage.
+
+- [ ] **Phase 8 — Security & Privacy Hardening**
+  - Enforce `ToolPermissionManager` (`lowRisk`, `sensitive` with interactive confirmation, `disabledByDefault` for raw shell/AppleScript), untrusted data framing, strict Local Mode network isolation, user-visible Action History log, and instant Emergency Stop.
+
+- [ ] **Phase 9 — Logic Pro Studio Mode**
+  - Implement optional Studio Mode with safe Logic Pro transport controls (play, stop, return to beginning, toggle cycle, marker navigation), active plugin/control inspection, read-only Tutor Mode, automatic wake-word suspension option during recording, and zero CoreAudio sample-rate/buffer mutation.
+
+- [ ] **Phase 10 — Performance Benchmarking, Automated Tests & Release Packaging**
+  - Run automated test suite (`./scripts/test.sh`), measure idle CPU/RAM and active conversation peak RSS on M4, execute acceptance checks, and finalize documentation.
+
+---
+
+## Future Enhancements (Post-Initial Release)
+1. **Additional Local & Cloud Providers:** Concrete adapters for Ollama (`http://127.0.0.1:11434`), Gemini, and Anthropic conforming to `AIProvider`.
+2. **Acoustic Keyword Spotter:** Dedicated ultra-low-power neural keyword spotter model (`CoreML`) to complement `SFSpeechRecognizer` wake-phrase detection.
+3. **Automatic Spoken Language Detection:** Dynamic per-utterance EN/ES language auto-detection across installed offline `SpeechTranscriber` assets.
+4. **Vision-Capable Local/Cloud Multimodal Attachment:** Optional direct image attachment when connected to a multimodal provider and explicitly authorized by the user.
