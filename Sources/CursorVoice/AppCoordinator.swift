@@ -50,6 +50,34 @@ final class AppCoordinator: ObservableObject {
                 MainActor.assumeIsolated { settings?.inputDeviceUID }
             }
         )
+
+        let policyProvider: ToolPermissionManager.PolicyProvider = { [weak self] in
+            guard let self else { return .defaultPolicy }
+            return await self.currentPermissionPolicy()
+        }
+        let permissionMgr = ToolPermissionManager(policyProvider: policyProvider)
+        let controlService = ComputerControlService(
+            permissionManager: permissionMgr,
+            policyProvider: policyProvider
+        )
+        self.toolExecutor = controlService
+        self.fastCommandRouter = { [weak self] utterance, lang in
+            guard let self, let exec = self.toolExecutor else { return nil }
+            return await DeterministicCommandRouter.tryRoute(
+                utterance: utterance,
+                languageCode: lang,
+                executor: exec,
+                onExecutingTool: { [weak self] toolName in
+                    await MainActor.run {
+                        _ = self?.stateMachine.transition(to: .executingAction(toolName))
+                    }
+                }
+            )
+        }
+    }
+
+    func currentPermissionPolicy() -> ToolPermissionPolicy {
+        settings.currentPermissionPolicy()
     }
 
     func start() {

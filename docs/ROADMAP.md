@@ -36,8 +36,10 @@
   - Added `NativeSpeechRecognizer` (EN/ES + `NLLanguageRecognizer` auto-detection, VAD, end-of-speech silence detection, strict offline mode) and `NativeSpeechSynthesizer` (`AVSpeechSynthesizer` EN/ES voice matching, speech rate, immediate interruption, acoustic tail guard, and follow-up conversation loop).
   - Decoupled `App.swift` and `AppCoordinator.swift` from mandatory `GoogleAuth`/`SignInGate` and unsolicited `UpdateChecker` polling.
 
-- [ ] **Phase 5 — Typed Computer Control & Deterministic Router**
-  - Implement narrowly scoped tools for Applications, Media/Volume, Browser, and macOS operations plus `DeterministicCommandRouter` for sub-second common EN/ES commands with verified execution results.
+- [x] **Phase 5 — Typed Computer Control & Deterministic Router**
+  - Implemented `ComputerControlService` with 24 typed, narrowly scoped tools across Applications (`open_app`, `activate_app`, `frontmost_app`, `list_apps`, `minimize_window`, `switch_window`, `quit_app`), Media/Volume (`media_control`, `media_now_playing`, `volume_adjust`, `volume_set`, `volume_mute`), Browser (`browser_open`, `browser_open_url`, `browser_web_search`, `browser_new_tab`, `browser_navigate`, `browser_current_tab`), and macOS (`open_system_settings`, `open_path`, `execute_shortcut_keys`, `run_macos_shortcut`, `system_info`, `click_element`).
+  - Implemented `DeterministicCommandRouter` for sub-second zero-LLM execution of unambiguous EN/ES voice commands with verified tool result reporting.
+  - Added `ToolPermissionManager` (`readOnly`, `lowRisk`, `sensitive`, `disabledByDefault`) and `ActionHistoryStore`.
 
 - [ ] **Phase 6 — Application & Screen Awareness**
   - Implement on-demand `ContextAwarenessService` combining `NSWorkspace`, Accessibility (`AXTree` + selected text + focused element), and on-demand `ScreenCaptureKit` + `Vision` OCR with immediate image buffer release.

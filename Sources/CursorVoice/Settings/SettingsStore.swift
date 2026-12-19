@@ -192,6 +192,19 @@ final class SettingsStore: ObservableObject {
         )
     }
 
+    func currentPermissionPolicy() -> ToolPermissionPolicy {
+        ToolPermissionPolicy(
+            lowRiskToolsEnabled: lowRiskToolsEnabled,
+            confirmSensitiveActions: confirmSensitiveActions,
+            enableRestrictedScriptingTools: enableRestrictedScriptingTools,
+            screenAwarenessEnabled: screenAwarenessEnabled,
+            studioModeEnabled: studioModeEnabled,
+            studioTutorMode: studioTutorMode,
+            dryRun: dryRun,
+            approvedShortcutNames: approvedShortcutNames
+        )
+    }
+
     // MARK: - Mutators
 
     func setSelectedProvider(_ p: AIProviderID) {
